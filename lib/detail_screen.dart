@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'library.dart';
-import 'app_motion.dart';
+import 'app_theme.dart';
 
 class DetailPage extends StatefulWidget {
   const DetailPage({
@@ -27,8 +27,8 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage> {
   late Screenshot item = widget.item;
   Timer? timer;
-  final sheet = DraggableScrollableController();
   bool busy = false;
+  bool refreshing = false;
   @override
   void initState() {
     super.initState();
@@ -40,16 +40,22 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void dispose() {
     timer?.cancel();
-    sheet.dispose();
     super.dispose();
   }
 
   Future<void> refreshItem() async {
+    if (refreshing) return;
+    refreshing = true;
+    final previous = item;
     try {
-      final updated = await widget.library.screenshot(item.id);
-      if (updated != null && mounted && !busy) setState(() => item = updated);
+      final updated = await widget.library.screenshot(previous.id);
+      if (updated != null && mounted && !busy && identical(previous, item)) {
+        setState(() => item = updated);
+      }
     } catch (_) {
       // Keep the last visible content if refreshing fails.
+    } finally {
+      refreshing = false;
     }
   }
 
@@ -73,9 +79,15 @@ class _DetailPageState extends State<DetailPage> {
         ],
       ),
     );
-    if (agreed != true || !mounted) return;
-    await widget.library.retry(item.id);
-    await refreshItem();
+    if (agreed != true || !mounted || busy) return;
+    setState(() => busy = true);
+    try {
+      await widget.library.retry(item.id);
+      final updated = await widget.library.screenshot(item.id);
+      if (updated != null && mounted) setState(() => item = updated);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
     feedback('Reading screenshot again…');
   }
 
@@ -133,7 +145,6 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  bool showFullText = false;
   Future<void> chooseCategory() async {
     const categories = {
       '': 'Automatic',
@@ -159,7 +170,7 @@ class _DetailPageState extends State<DetailPage> {
           ),
           child: ListView(
             shrinkWrap: true,
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(gutter),
             children: [
               Text(
                 'Change category',
@@ -212,26 +223,13 @@ class _DetailPageState extends State<DetailPage> {
       children.add(
         TextSpan(
           text: match.group(0),
-          style: TextStyle(color: accent, fontWeight: FontWeight.w800),
+          style: TextStyle(color: accent, fontWeight: FontWeight.w600),
         ),
       );
       end = match.end;
     }
     children.add(TextSpan(text: value.substring(end)));
     return TextSpan(children: children);
-  }
-
-  void toggleFullText() {
-    setState(() => showFullText = !showFullText);
-    if (showFullText && sheet.isAttached && sheet.size < .65) {
-      unawaited(
-        sheet.animateTo(
-          .65,
-          duration: motionDuration(context),
-          curve: Curves.easeOut,
-        ),
-      );
-    }
   }
 
   Uri? get link {
@@ -296,252 +294,187 @@ class _DetailPageState extends State<DetailPage> {
         .where((line) => line.isNotEmpty)
         .take(8);
     return Scaffold(
-      appBar: AppBar(title: const Text('Screenshot')),
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: const Text('Screenshot'),
+        actions: [
+          IconButton(
+            tooltip: 'Share screenshot',
+            onPressed: () => act(shareScreenshot),
+            icon: const Icon(Icons.share_outlined),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: LayoutBuilder(
-          builder: (context, limits) => Stack(
+          builder: (context, limits) => ListView(
+            padding: const EdgeInsets.fromLTRB(gutter, 0, gutter, 24),
             children: [
-              Positioned.fill(
-                bottom: limits.maxHeight * .34,
-                child: InteractiveViewer(
-                  minScale: 1,
-                  maxScale: 6,
-                  child: Center(
-                    child: Hero(
-                      tag: 'screenshot-${item.id}',
-                      child: Image(
-                        image: ResizeImage(
-                          FileImage(File(item.path)),
-                          width: 1600,
-                          height: 2400,
-                          policy: ResizeImagePolicy.fit,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(controlRadius),
+                child: ColoredBox(
+                  color: colors.surfaceContainer,
+                  child: SizedBox(
+                    height: (limits.maxHeight * .62).clamp(200.0, 640.0),
+                    child: InteractiveViewer(
+                      minScale: 1,
+                      maxScale: 6,
+                      child: Center(
+                        child: Hero(
+                          tag: 'screenshot-${item.id}',
+                          child: Image(
+                            image: ResizeImage(
+                              FileImage(File(item.path)),
+                              width: 1600,
+                              height: 2400,
+                              policy: ResizeImagePolicy.fit,
+                            ),
+                            fit: BoxFit.contain,
+                            semanticLabel: 'Saved screenshot. Pinch to zoom.',
+                            errorBuilder: (_, _, _) =>
+                                const Text('Could not display this image.'),
+                          ),
                         ),
-                        fit: BoxFit.contain,
-                        semanticLabel:
-                            'Saved screenshot. Pinch with two fingers to zoom.',
-                        errorBuilder: (_, _, _) =>
-                            const Text('Could not display this image.'),
                       ),
                     ),
                   ),
                 ),
               ),
-              DraggableScrollableSheet(
-                controller: sheet,
-                initialChildSize: .34,
-                minChildSize: .22,
-                maxChildSize: .92,
-                snap: true,
-                snapSizes: const [.34, .65],
-                builder: (context, scroll) => Material(
-                  color: colors.surfaceContainer,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(24),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      'Screenshot text',
+                      style: theme.textTheme.titleLarge,
                     ),
-                    side: BorderSide(color: colors.outlineVariant),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListView(
-                    controller: scroll,
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  if (item.text.isNotEmpty)
+                    TextButton.icon(
+                      icon: const Icon(Icons.copy_outlined, size: 18),
+                      label: const Text('Copy text'),
+                      onPressed: () => act(() async {
+                        await Clipboard.setData(ClipboardData(text: item.text));
+                        feedback('Screenshot text copied');
+                      }),
+                    ),
+                ],
+              ),
+              if (widget.matchSnippet.isNotEmpty &&
+                  matchPattern?.hasMatch(item.text) == true)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: colors.outline,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                      Text(
+                        widget.matchedWords.isEmpty
+                            ? 'Matched text'
+                            : 'Approximate match',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      Semantics(
-                        header: true,
-                        child: Text(
-                          'Screenshot text',
-                          style: theme.textTheme.titleLarge,
-                        ),
+                      Text.rich(
+                        highlighted(widget.matchSnippet, colors.primary),
+                        style: theme.textTheme.bodyMedium,
                       ),
-                      const SizedBox(height: 8),
-                      if (widget.matchSnippet.isNotEmpty &&
-                          matchPattern?.hasMatch(item.text) == true) ...[
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            border: Border.all(color: colors.outlineVariant),
-                            color: colors.surface,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  widget.matchedWords.isEmpty
-                                      ? 'Matched text'
-                                      : 'Approximate match',
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: colors.primary,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text.rich(
-                                  highlighted(
-                                    widget.matchSnippet,
-                                    colors.primary,
-                                  ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (item.pending) const Text('Reading text…'),
-                      if (item.status == 'failed') ...[
-                        const Text('Could not read text. Your image is saved.'),
-                        TextButton(
-                          onPressed: () => act(retryReading),
-                          child: const Text('Try again'),
-                        ),
-                      ],
-                      if (item.status == 'done' && item.text.isEmpty)
-                        const Text('No readable text'),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: ActionChip(
-                          label: Text(
-                            item.category.isEmpty
-                                ? 'Choose category'
-                                : item.category,
-                          ),
-                          avatar: const Icon(Icons.edit_outlined, size: 16),
-                          onPressed: busy ? null : () => act(chooseCategory),
-                        ),
-                      ),
-                      if (item.summary.isNotEmpty) ...[
-                        Semantics(
-                          header: true,
-                          child: Text(
-                            'Summary',
-                            style: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(item.summary, style: theme.textTheme.bodyLarge),
-                      ],
-                      if (facts.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            for (final fact in facts)
-                              InputChip(
-                                label: Text(
-                                  fact,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onPressed: () => act(() async {
-                                  await Clipboard.setData(
-                                    ClipboardData(text: fact),
-                                  );
-                                  feedback('Copied');
-                                }),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.edit_outlined),
-                            label: const Text('Edit text'),
-                            onPressed: busy ? null : () => act(editText),
-                          ),
-                          if (item.text.isNotEmpty)
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.copy),
-                              label: const Text('Copy Text'),
-                              onPressed: () => act(() async {
-                                await Clipboard.setData(
-                                  ClipboardData(text: item.text),
-                                );
-                                feedback('Screenshot text copied');
-                              }),
-                            ),
-                          if (target != null)
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.open_in_new),
-                              label: const Text('Open Link'),
-                              onPressed: () => act(
-                                () => Library.channel.invokeMethod<void>(
-                                  'openLink',
-                                  {'url': target.toString()},
-                                ),
-                              ),
-                            ),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.share_outlined),
-                            label: const Text('Share'),
-                            onPressed: () => act(shareScreenshot),
-                          ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.delete_outline),
-                            label: const Text('Delete'),
-                            onPressed: busy ? null : () => act(remove),
-                          ),
-                        ],
-                      ),
-                      if (item.text.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        FilledButton.tonalIcon(
-                          icon: Icon(
-                            showFullText ? Icons.expand_less : Icons.subject,
-                          ),
-                          label: Text(
-                            showFullText ? 'Hide full text' : 'View full text',
-                          ),
-                          onPressed: () {
-                            unawaited(HapticFeedback.lightImpact());
-                            toggleFullText();
-                          },
-                        ),
-                        AnimatedSize(
-                          duration: motionDuration(context),
-                          curve: Curves.easeOutCubic,
-                          alignment: Alignment.topLeft,
-                          child: showFullText
-                              ? Padding(
-                                  padding: const EdgeInsets.only(top: 16),
-                                  child: SelectableText.rich(
-                                    highlighted(item.text, colors.primary),
-                                    style: theme.textTheme.bodyLarge,
-                                  ),
-                                )
-                              : const SizedBox(width: double.infinity),
-                        ),
-                      ],
-                      if (item.status == 'done') ...[
-                        const SizedBox(height: 8),
-                        TextButton.icon(
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Re-read screenshot'),
-                          onPressed: busy ? null : () => act(retryReading),
-                        ),
-                      ],
                     ],
                   ),
                 ),
+              if (item.pending) const Text('Reading text…'),
+              if (item.status == 'failed')
+                const Text('Could not read text. Your image is saved.'),
+              if (item.status == 'done' && item.text.isEmpty)
+                const Text('No readable text. Your image is saved.'),
+              if (item.text.isNotEmpty)
+                SelectableText.rich(
+                  highlighted(item.text, colors.primary),
+                  style: theme.textTheme.bodyLarge,
+                ),
+              if (target != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.open_in_new),
+                    label: const Text('Open link'),
+                    onPressed: () => act(
+                      () => Library.channel.invokeMethod<void>('openLink', {
+                        'url': target.toString(),
+                      }),
+                    ),
+                  ),
+                ),
+              const Divider(),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Edit text'),
+                    onPressed: busy ? null : () => act(editText),
+                  ),
+                  if (!item.pending)
+                    TextButton.icon(
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        item.status == 'failed'
+                            ? 'Try again'
+                            : 'Re-read screenshot',
+                      ),
+                      onPressed: busy ? null : () => act(retryReading),
+                    ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Delete'),
+                    onPressed: busy ? null : () => act(remove),
+                  ),
+                ],
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  label: Text(
+                    item.category.isEmpty ? 'Choose category' : item.category,
+                  ),
+                  avatar: const Icon(Icons.label_outline, size: 16),
+                  onPressed: busy ? null : () => act(chooseCategory),
+                ),
+              ),
+              if (item.summary.isNotEmpty &&
+                  item.summary.trim() != item.text.trim()) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  header: true,
+                  child: Text('Summary', style: theme.textTheme.titleMedium),
+                ),
+                const SizedBox(height: 4),
+                Text(item.summary, style: theme.textTheme.bodyMedium),
+              ],
+              if (facts.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final fact in facts)
+                      InputChip(
+                        label: Text(
+                          fact,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onPressed: () => act(() async {
+                          await Clipboard.setData(ClipboardData(text: fact));
+                          feedback('Copied');
+                        }),
+                      ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -656,7 +589,7 @@ class _TextEditorState extends State<_TextEditor> {
       body: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(gutter),
           child: LayoutBuilder(
             builder: (context, bounds) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

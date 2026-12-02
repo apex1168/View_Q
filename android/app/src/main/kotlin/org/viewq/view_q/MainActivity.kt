@@ -16,6 +16,7 @@ import java.io.File
 import java.util.UUID
 
 class MainActivity : FlutterActivity() {
+    private val appLock by lazy { AppLock(this) }
     private lateinit var channel: MethodChannel
     private val io = Executors.newSingleThreadExecutor()
     private var picker: MethodChannel.Result? = null
@@ -24,6 +25,26 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         channel = MethodChannel(engine.dartExecutor.binaryMessenger,"org.viewq/library")
         channel.setMethodCallHandler { call, result ->
+            if (call.method == "appLock") {
+                appLock.settings()
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "chooseFolder") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 103)
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "stopFolder") {
+                val prefs = getSharedPreferences("folder-import", MODE_PRIVATE)
+                val previous = prefs.getString("tree", null)
+                prefs.edit().clear().apply()
+                previous?.let { runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                androidx.work.WorkManager.getInstance(this).cancelUniqueWork("folder-periodic")
+                androidx.work.WorkManager.getInstance(this).cancelUniqueWork("folder-scan")
+                result.success(null)
+                return@setMethodCallHandler
+            }
             if (call.method == "exportBackup" || call.method == "restoreBackup") {
                 if (backupPicker != null || picker != null) {
                     result.error("busy", "A file picker is already open.", null)
@@ -118,6 +139,9 @@ class MainActivity : FlutterActivity() {
                             store.list("", id).firstOrNull()
                         }
                         "indexStatus" -> store.indexStatus()
+                        "folderStatus" -> FolderImport.status(applicationContext)
+                        "storageBytes" -> store.storageBytes()
+                        "scanFolder" -> { FolderImport.schedule(applicationContext).result.get(); null }
                         "themeMode" -> {
                             val prefs = getPreferences(MODE_PRIVATE)
                             call.argument<Boolean>("dark")?.let { prefs.edit().putBoolean("dark_theme", it).apply() }
@@ -154,12 +178,24 @@ class MainActivity : FlutterActivity() {
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        appLock.prepareWindow()
         super.onCreate(savedInstanceState)
+        appLock.hideLockedContent()
         if (savedInstanceState == null) receive(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
-    override fun onResume() { super.onResume(); OcrQueue.active = true; OcrQueue.start(applicationContext) }
-    override fun onPause() { OcrQueue.active = false; super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        appLock.resume()
+        if (getSharedPreferences("folder-import", MODE_PRIVATE).contains("tree")) FolderImport.schedule(this)
+        OcrQueue.active = true
+        OcrQueue.start(applicationContext)
+    }
+    override fun onPause() {
+        appLock.pause()
+        OcrQueue.active = false
+        super.onPause()
+    }
     @Suppress("DEPRECATION")
     private fun receive(incoming: Intent) {
         if (incoming.action != Intent.ACTION_SEND && incoming.action != Intent.ACTION_SEND_MULTIPLE) return
@@ -189,6 +225,20 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Android activity callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 103) {
+            val tree = data?.data ?: return
+            if (resultCode != Activity.RESULT_OK) return
+            try {
+                contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val prefs = getSharedPreferences("folder-import", MODE_PRIVATE)
+                val old = prefs.getString("tree", null)
+                prefs.edit().clear().putString("tree", tree.toString()).apply()
+                if (old != null && old != tree.toString()) runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                FolderImport.schedule(this, replaceScan = old != tree.toString())
+                Toast.makeText(this, "Automatic import enabled", Toast.LENGTH_SHORT).show()
+            } catch (_: SecurityException) { Toast.makeText(this, "Please choose the folder again", Toast.LENGTH_LONG).show() }
+            return
+        }
         if (requestCode == 101 || requestCode == 102) {
             val reply = backupPicker ?: return
             val uri = data?.data

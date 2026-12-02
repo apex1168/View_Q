@@ -33,30 +33,40 @@ object OcrQueue {
     fun drain(context: Context, stop: () -> Boolean) = synchronized(lock) {
         LibraryStore(context).use { store ->
             store.cleanupDeleted()
-            while (!stop()) {
-                val job = store.pending() ?: break
-                try {
-                    val root = File(context.noBackupFilesDir,"ocr-accurate-v1")
-                    val data = File(root,"tessdata/eng.traineddata")
-                    if (!data.exists()) {
+            if (stop()) return@synchronized
+            if (store.pending() == null) {
+                store.backfillContentHashes(25)
+                return@synchronized
+            }
+            val root = File(context.noBackupFilesDir, "ocr-accurate-v1")
+            for (language in listOf("eng", "hin")) {
+                    val data = File(root, "tessdata/$language.traineddata")
+                    if (!data.isFile) {
                         data.parentFile!!.mkdirs()
-                        val temp = File(data.parentFile,"eng.part")
-                        context.assets.open("flutter_assets/assets/tessdata/eng.traineddata").use { input ->
+                        val temp = File(data.parentFile, "$language.part")
+                        context.assets.open("flutter_assets/assets/tessdata/$language.traineddata").use { input ->
                             FileOutputStream(temp).use { output -> input.copyTo(output); output.fd.sync() }
                         }
                         check(temp.renameTo(data))
                     }
-                    val api = TessBaseAPI()
-                    val text = try {
-                        check(api.init(root.path,"eng",TessBaseAPI.OEM_LSTM_ONLY))
-                        api.setVariable("user_defined_dpi", "300")
-                        recognizeImage(job.second, api) { stop() || !store.owns(job) }
-                    } finally { api.recycle() }
-                    store.finish(job.first,text,false,job.generation)
-                } catch (_: InterruptedException) { if (stop()) return@synchronized }
-                catch (_: Exception) { store.finish(job.first,null,true,job.generation) }
-                catch (_: OutOfMemoryError) { store.finish(job.first,null,true,job.generation) }
             }
+            val api = TessBaseAPI()
+            try {
+                check(api.init(root.path, "eng+hin", TessBaseAPI.OEM_LSTM_ONLY))
+                api.setVariable("user_defined_dpi", "300")
+                while (!stop()) {
+                    val job = store.pending() ?: break
+                    try {
+                        val text = recognizeImage(job.second, api) { stop() || !store.owns(job) }
+                        store.finish(job.first, text, false, job.generation)
+                    } catch (_: InterruptedException) { if (stop()) return@synchronized }
+                    catch (_: Exception) { store.finish(job.first, null, true, job.generation) }
+                    catch (_: OutOfMemoryError) { store.finish(job.first, null, true, job.generation) }
+                }
+            } finally {
+                api.recycle()
+            }
+            if (!stop()) store.backfillContentHashes(25)
         }
     }
 
@@ -84,6 +94,8 @@ object OcrQueue {
             if (best.confidence < 70 || best.text.count { it.isLetterOrDigit() } < 12) {
                 val enhanced = contrastForOcr(input)
                 try {
+                    val normalized = read(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT, enhanced)
+                    if (normalized.score > best.score) best = normalized
                     val alternate = read(TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK, enhanced)
                     if (alternate.score > best.score) best = alternate
                 } finally {
@@ -138,8 +150,8 @@ object OcrQueue {
         }
         try {
             var sample = 1
-            while (decoder.width / sample > 1800) sample *= 2
-            val tileHeight = 1800 * sample
+            while (decoder.width / sample > 3200) sample *= 2
+            val tileHeight = minOf(1800, 3_000_000 / maxOf(1, decoder.width / sample)) * sample
             val overlap = 140 * sample
             val lines = mutableListOf<String>()
             var top = 0

@@ -10,7 +10,13 @@ developer-tool downloads require internet.
 | Share while View Q is already open | One new library item for each image; no duplicate from resuming |
 | Tap Save screenshot | System picker; cancelling creates no item or success message |
 | Import PNG, JPEG and a very tall screenshot | Image immediately visible with “Reading text…”; opening still works |
-| First launch in airplane mode | Bundled English OCR works without any download |
+| First launch in airplane mode | Bundled English and Hindi OCR works without any download |
+| Connect the screenshots folder on a fresh Android install | Home offers folder setup and Scan now displays a dated result |
+| Revoke the screenshots folder grant and reopen | Home prompts to reconnect |
+| Share an image and scan a folder containing the same bytes | One library entry remains |
+| Import an image that exposes its original date | Date filters use that date and the import date is recorded separately |
+| Search when an exact hit and an older approximate hit exist | The exact hit comes first and the older hit is labeled approximate |
+| Export and restore a large test library | Images, edited text, dates, and favorites survive |
 | Search `TRAIN, ticket!` | Same matching item as `train ticket`; snippet contains matching text |
 | Search an absent word | “No matching screenshots”; search field stays available |
 | Search punctuation or `" OR *` | No crash, no unescaped search operators |
@@ -44,6 +50,14 @@ empty OCR, retry, and the delete/late-OCR race through the real LibraryStore usi
 Robolectric. Flutter tests cover the empty and no-match states, save timing,
 picker cancellation, recovery, and large text. Neither test suite substitutes for
 native Share sheet, real OCR, device performance, or assistive-technology tests.
+
+For the Android release gate, use 100 screenshots without personal information.
+Include English, Roman-script Hinglish, Hindi, mixed scripts, receipts, chats,
+web pages, dark mode, and long captures. Write one remembered search term per
+image before importing. Record import delay, time until searchable, and whether
+the expected screenshot appears in the top three. Target 90 of 100 top-three
+hits on both a low-end and a recent Android phone. Compare OCR model changes on
+the same fixtures. Measure the elapsed time until the library finishes indexing.
 
 For the Realme C30, inspect the device's actual version after connecting:
 

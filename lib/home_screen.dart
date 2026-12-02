@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'detail_screen.dart';
 import 'library.dart';
 import 'app_motion.dart';
+import 'app_theme.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key, required this.library, this.onToggleTheme});
@@ -26,6 +28,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Set<String> favorites = {};
   List<String> searchHistory = [];
   Map<String, int> status = {};
+  Map<String, Object?> folder = {};
+  bool scanRequested = false;
+  int lifecycleRevision = 0;
   DateTimeRange? dates;
   int filter = 0, tab = 0, request = 0;
   bool loading = true, saving = false, failed = false;
@@ -76,23 +81,202 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   Future<void> resumeLibrary() async {
+    final revision = ++lifecycleRevision;
     try {
       await library.resume();
     } catch (_) {
       /* Refresh reports a library error. */
     }
-    if (!mounted) return;
+    if (!mounted || revision != lifecycleRevision) return;
     unawaited(refresh());
     unawaited(refreshStatus());
+    unawaited(refreshFolder());
     unawaited(loadFavorites());
     unawaited(loadSearchHistory());
     poll?.cancel();
     poll = Timer.periodic(const Duration(seconds: 2), (_) async {
+      unawaited(refreshFolder());
       final changed = await refreshStatus();
-      if (changed && mounted && !(debounce?.isActive ?? false)) {
+      if (changed &&
+          mounted &&
+          revision == lifecycleRevision &&
+          !(debounce?.isActive ?? false)) {
         await refresh();
       }
     });
+  }
+
+  Future<void> refreshFolder() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final next = await library.folderStatus();
+      if (!mounted) return;
+      final changed =
+          next.length != folder.length ||
+          next.entries.any((entry) => folder[entry.key] != entry.value);
+      if (changed) setState(() => folder = next);
+    } on PlatformException {
+      // Other library actions remain available when folder status is unavailable.
+    } on MissingPluginException {
+      // Test hosts and earlier native implementations have no folder provider.
+    }
+  }
+
+  Future<void> changeFolder(String action) async {
+    final manual = action == 'scanFolder';
+    if (manual && scanRequested) return;
+    if (manual) setState(() => scanRequested = true);
+    try {
+      await library.folderAction(action);
+      await refreshFolder();
+    } on PlatformException catch (error) {
+      notify(error.message ?? 'Could not update automatic import.');
+    } finally {
+      if (manual && mounted) setState(() => scanRequested = false);
+    }
+  }
+
+  Future<void> showLibraryStorage() async {
+    try {
+      final bytes =
+          await Library.channel.invokeMethod<int>('storageBytes') ?? 0;
+      if (!mounted) return;
+      final formatted = bytes < 1024 * 1024
+          ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+          : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Library storage'),
+          content: Text(
+            '$formatted in saved images and previews. View Q keeps a private copy of each saved image.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      );
+    } on PlatformException {
+      notify('Could not read library storage.');
+    }
+  }
+
+  Future<void> showFolderControls() async {
+    final lastScan = folder['lastScan'] as int? ?? 0;
+    final skipped = folder['skipped'] as int? ?? 0;
+    final date = DateTime.fromMillisecondsSinceEpoch(lastScan);
+    final format = MaterialLocalizations.of(context);
+    final error = folder['error'] as String? ?? '';
+    final needsPermission = error == 'permission';
+    final running = folder['scanState'] == 'running';
+    final queued = scanRequested || folder['scanState'] == 'queued';
+    final state = needsPermission
+        ? 'Folder access lost'
+        : running
+        ? 'Scanning for screenshots'
+        : queued && error.isEmpty
+        ? 'Scan queued'
+        : error.isNotEmpty
+        ? 'Last scan failed'
+        : lastScan == 0
+        ? 'First scan queued'
+        : 'Last scan ${format.formatShortDate(date)} at ${format.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .75,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(gutter, 0, gutter, gutter),
+            children: [
+              Text(
+                'Screenshots folder',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              Text('${folder['name'] ?? ''}'),
+              Text(skipped > 0 ? '$state · $skipped skipped' : state),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: Icon(
+                  needsPermission ? Icons.folder_open_outlined : Icons.refresh,
+                ),
+                title: Text(needsPermission ? 'Reconnect folder' : 'Scan now'),
+                enabled: needsPermission || !(running || queued),
+                onTap: () => Navigator.pop(
+                  context,
+                  needsPermission ? 'chooseFolder' : 'scanFolder',
+                ),
+              ),
+              if (!needsPermission)
+                ListTile(
+                  leading: const Icon(Icons.folder_open_outlined),
+                  title: const Text('Choose a different folder'),
+                  onTap: () => Navigator.pop(context, 'chooseFolder'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.link_off),
+                title: const Text('Stop automatic import'),
+                onTap: () => Navigator.pop(context, 'stopFolder'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted && action != null) await changeFolder(action);
+  }
+
+  Widget folderStatus() {
+    if (folder.isEmpty) return const SizedBox.shrink();
+    final connected = folder['connected'] == true;
+    final error = folder['error'] as String? ?? '';
+    final running = folder['scanState'] == 'running';
+    final queued = scanRequested || folder['scanState'] == 'queued';
+    final firstScan = folder['lastScan'] == 0;
+    if (!connected || error == 'permission') {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => changeFolder('chooseFolder'),
+          icon: const Icon(Icons.folder_open_outlined),
+          label: Text(
+            connected
+                ? 'Reconnect screenshots folder'
+                : 'Connect screenshots folder',
+          ),
+        ),
+      );
+    }
+    if (!running && !queued && !firstScan && error.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final label = running
+        ? 'Scanning for screenshots'
+        : error.isNotEmpty
+        ? 'Screenshots folder scan failed'
+        : firstScan
+        ? 'First folder scan queued'
+        : 'Folder scan queued';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: running
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(error.isEmpty ? Icons.schedule : Icons.error_outline),
+      title: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+      onTap: showFolderControls,
+    );
   }
 
   Future<void> loadSearchHistory([String? openedId]) async {
@@ -112,6 +296,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       resumeLibrary();
     } else {
+      lifecycleRevision++;
       poll?.cancel();
     }
   }
@@ -139,6 +324,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     try {
       final page = await browsePage(query);
       if (!mounted || ticket != request) return;
+      final queryChanged = query != displayedQuery;
       setState(() {
         rows = page.items;
         hasMore = page.hasMore && !(tab == 1 && query.isEmpty);
@@ -147,6 +333,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         loading = false;
         failed = false;
       });
+      if (queryChanged && scroll.hasClients) scroll.jumpTo(0);
     } catch (_) {
       if (mounted && ticket == request) {
         setState(() {
@@ -181,7 +368,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           ? null
           : DateTime(dates!.end.year, dates!.end.month, dates!.end.day + 1),
       ids: tab == 2 && query.isEmpty
-          ? searchHistory
+          ? (filter == 11
+                ? searchHistory.where(favorites.contains).toList()
+                : searchHistory)
           : filter == 11
           ? favorites.toList()
           : null,
@@ -217,21 +406,20 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   void changeCollection(int index) {
+    if (filter == index) return;
     request++;
     setState(() {
       filter = index;
       loading = true;
     });
+    if (scroll.hasClients) scroll.jumpTo(0);
     unawaited(refresh());
   }
 
   Future<bool> refreshStatus() async {
     try {
       final next = await library.indexStatus();
-      if (mounted &&
-          (next['total'] != status['total'] ||
-              next['pending'] != status['pending'] ||
-              next['indexed'] != status['indexed'])) {
+      if (mounted && !mapEquals(next, status)) {
         setState(() => status = next);
         return true;
       }
@@ -474,30 +662,32 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         : (tab == 1 && displayedQuery.isEmpty ? results.take(20) : results)
               .toList();
     final columns =
-        listLayout ||
+        displayedQuery.isNotEmpty ||
+            listLayout ||
             MediaQuery.sizeOf(context).width < 340 ||
             MediaQuery.textScalerOf(context).scale(16) > 25
         ? 1
         : 2;
     final total = status['total'] ?? 0;
-    final indexed = status['indexed'] ?? 0;
     final indexing = (status['pending'] ?? 0) > 0;
+    final unreadable = status['unreadable'] ?? 0;
     final querying = search.text.trim() != displayedQuery;
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 20,
-        toolbarHeight: MediaQuery.textScalerOf(context).scale(26) > 36
-            ? MediaQuery.textScalerOf(context).scale(26) * 2 + 16
-            : 64,
+        titleSpacing: gutter,
+        toolbarHeight: MediaQuery.textScalerOf(context)
+            .scale(20)
+            .clamp(52.0, 80.0)
+            .toDouble(),
         title: Row(
           children: [
-            if (MediaQuery.textScalerOf(context).scale(26) <= 36) ...[
+            if (MediaQuery.textScalerOf(context).scale(20) <= 34) ...[
               ClipRRect(
-                borderRadius: BorderRadius.circular(9),
+                borderRadius: BorderRadius.circular(controlRadius),
                 child: Image.asset(
                   'assets/branding/logo.png',
-                  width: 36,
-                  height: 36,
+                  width: 32,
+                  height: 32,
                   excludeFromSemantics: true,
                 ),
               ),
@@ -506,10 +696,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             Flexible(
               child: Text(
                 'View Q',
-                maxLines: 2,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: 'ArchivoBlack',
-                  fontSize: 26,
+                  fontSize: 20,
                   fontWeight: FontWeight.w400,
                   letterSpacing: -1,
                   height: 1.08,
@@ -520,17 +711,50 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           ],
         ),
         actions: [
-          if (Platform.isAndroid)
-            PopupMenuButton<bool>(
-              tooltip: 'Library backup',
-              enabled: !backingUp && !saving,
-              icon: const Icon(Icons.more_vert),
-              onSelected: (restore) => runBackup(restore: restore),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: false, child: Text('Export backup')),
-                PopupMenuItem(value: true, child: Text('Restore backup')),
+          PopupMenuButton<String>(
+            tooltip: 'Library options',
+            enabled: !backingUp && !saving,
+            onSelected: (action) async {
+              switch (action) {
+                case 'layout':
+                  setState(() => listLayout = !listLayout);
+                case 'storage':
+                  await showLibraryStorage();
+                case 'folder':
+                  await showFolderControls();
+                case 'appLock':
+                  await changeFolder(action);
+                default:
+                  await runBackup(restore: action == 'restore');
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'layout',
+                child: Text(listLayout ? 'Gallery layout' : 'List layout'),
+              ),
+              if (Platform.isAndroid) ...[
+                const PopupMenuItem(value: 'appLock', child: Text('App lock')),
+                if (folder['connected'] == true)
+                  const PopupMenuItem(
+                    value: 'folder',
+                    child: Text('Screenshots folder'),
+                  ),
+                const PopupMenuItem(
+                  value: 'storage',
+                  child: Text('Library storage'),
+                ),
+                const PopupMenuItem(
+                  value: 'export',
+                  child: Text('Export backup'),
+                ),
+                const PopupMenuItem(
+                  value: 'restore',
+                  child: Text('Restore backup'),
+                ),
               ],
-            ),
+            ],
+          ),
           IconButton(
             tooltip: theme.brightness == Brightness.dark
                 ? 'Use light theme'
@@ -561,19 +785,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         onDestinationSelected: (next) {
           if (next != tab) {
             debounce?.cancel();
-            final needsRefresh =
-                search.text.isNotEmpty || displayedQuery.isNotEmpty;
+            request++;
             search.clear();
             setState(() {
               tab = next;
               filter = 0;
               dates = null;
-              if (needsRefresh) {
-                rows = [];
-                displayedQuery = '';
-                loading = true;
-              }
+              rows = [];
+              displayedQuery = '';
+              loading = true;
             });
+            if (scroll.hasClients) scroll.jumpTo(0);
             unawaited(refresh());
           }
           if (next == 2) {
@@ -605,53 +827,30 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               const LinearProgressIndicator(
                 semanticsLabel: 'Working with library backup',
               ),
-            if (MediaQuery.viewInsetsOf(context).bottom == 0 &&
-                MediaQuery.textScalerOf(context).scale(16) <= 24)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Semantics(
-                    header: true,
-                    child: AnimatedSwitcher(
-                      duration: motionDuration(context),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: Text(
-                        tab == 2
-                            ? 'Find it again.'
-                            : tab == 1
-                            ? 'Freshly saved.'
-                            : 'Your screenshots,\nwithin reach.',
-                        style: theme.textTheme.headlineLarge,
-                        key: ValueKey(tab),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+
             Padding(
               key: const ValueKey('persistent-search-field'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              padding: const EdgeInsets.fromLTRB(gutter, 0, gutter, 4),
               child: TextField(
                 controller: search,
                 focusNode: focus,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: 'Search words in screenshots',
+                  hintText: 'Search screenshots',
+                  hintMaxLines: 1,
                   prefixIcon: const Icon(Icons.search),
                   filled: true,
                   fillColor: colors.surfaceContainer,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 18,
+                    horizontal: gutter,
+                    vertical: 12,
                   ),
                   enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(controlRadius),
                     borderSide: BorderSide.none,
                   ),
                   focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(controlRadius),
                     borderSide: BorderSide(color: colors.primary, width: 1.5),
                   ),
                   suffixIcon: Row(
@@ -664,6 +863,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                           onPressed: () {
                             search.clear();
                             debounce?.cancel();
+                            request++;
                             setState(() {});
                             refresh();
                           },
@@ -671,7 +871,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                       IconButton(
                         tooltip: 'Filter by date',
                         icon: Icon(
-                          dates == null ? Icons.tune : Icons.filter_alt,
+                          dates == null
+                              ? Icons.calendar_today_outlined
+                              : Icons.event_available_outlined,
                         ),
                         onPressed: pickDates,
                       ),
@@ -690,43 +892,51 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 },
               ),
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  for (final index in const [0, 11, 1, 2])
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: gutter),
+                child: Row(
+                  children: [
+                    for (final index in const [0, 11])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(labels[index]),
+                          selected: filter == index,
+                          showCheckmark: false,
+                          selectedColor: colors.primaryContainer,
+                          onSelected: (_) => changeCollection(index),
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(labels[index]),
-                        selected: filter == index,
-                        showCheckmark: false,
-                        selectedColor: colors.primaryContainer,
-                        onSelected: (_) => changeCollection(index),
+                      child: ActionChip(
+                        avatar: const Icon(Icons.tune, size: 17),
+                        label: Text(
+                          const [0, 11].contains(filter)
+                              ? 'Collections'
+                              : labels[filter],
+                        ),
+                        onPressed: chooseCollection,
                       ),
                     ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ActionChip(
-                      avatar: Icon(collectionIcon(filter), size: 17),
-                      label: Text(
-                        const [0, 11, 1, 2].contains(filter)
-                            ? 'Collections'
-                            : labels[filter],
+                    if (dates != null)
+                      InputChip(
+                        label: const Text('Date range'),
+                        onDeleted: () {
+                          request++;
+                          setState(() {
+                            dates = null;
+                            loading = true;
+                          });
+                          if (scroll.hasClients) scroll.jumpTo(0);
+                          refresh();
+                        },
                       ),
-                      onPressed: chooseCollection,
-                    ),
-                  ),
-                  if (dates != null)
-                    InputChip(
-                      label: const Text('Date range'),
-                      onDeleted: () {
-                        setState(() => dates = null);
-                        refresh();
-                      },
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             Expanded(
@@ -735,76 +945,64 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                      child: Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        runSpacing: 8,
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Semantics(
-                            header: true,
-                            child: Text(
-                              historyMode
-                                  ? 'Opened from search'
-                                  : displayedQuery.isNotEmpty
-                                  ? 'Search results'
-                                  : tab == 1
-                                  ? 'Recently saved'
-                                  : 'Screenshots',
-                              style: theme.textTheme.titleLarge,
+                  if (Platform.isAndroid &&
+                      tab == 0 &&
+                      !querying &&
+                      displayedQuery.isEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: gutter),
+                      sliver: SliverToBoxAdapter(child: folderStatus()),
+                    ),
+                  if (!loading && !failed && !querying && visible.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          gutter,
+                          6,
+                          gutter,
+                          10,
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Semantics(
+                              header: true,
+                              child: Text(
+                                historyMode
+                                    ? 'Opened from search'
+                                    : displayedQuery.isNotEmpty
+                                    ? 'Search results'
+                                    : tab == 1
+                                    ? 'Recently saved'
+                                    : 'Screenshots',
+                                style: theme.textTheme.titleMedium,
+                              ),
                             ),
-                          ),
-                          if (!loading && !failed && !querying)
-                            Text(
-                              displayedQuery.isNotEmpty
-                                  ? '${visible.length}${hasMore ? '+' : ''} ${visible.length == 1 ? 'match' : 'matches'}'
-                                  : '${visible.length}${hasMore ? '+' : ''} saved',
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          IconButton(
-                            tooltip: listLayout
-                                ? 'Switch to gallery'
-                                : 'Switch to list',
-                            onPressed: () =>
-                                setState(() => listLayout = !listLayout),
-                            icon: Icon(
-                              listLayout
-                                  ? Icons.grid_view_rounded
-                                  : Icons.view_agenda_outlined,
-                            ),
-                          ),
-                          if (total > 0)
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  indexing
-                                      ? Icons.sync
-                                      : Icons.check_circle_outline,
-                                  size: 14,
-                                  color: colors.primary,
+                            if (displayedQuery.isNotEmpty ||
+                                indexing ||
+                                unreadable > 0)
+                              Text(
+                                displayedQuery.isNotEmpty
+                                    ? '${visible.length}${hasMore ? '+' : ''} ${visible.length == 1 ? 'match' : 'matches'}'
+                                    : [
+                                        if (indexing)
+                                          "${status['pending']} reading text",
+                                        if (unreadable > 0)
+                                          '$unreadable unreadable',
+                                      ].join(' · '),
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
                                 ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  indexing
-                                      ? 'Reading $indexed/$total'
-                                      : '$indexed indexed',
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                        ],
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                   if (loading)
                     SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: gutter),
                       sliver: SliverMasonryGrid.count(
                         crossAxisCount: columns,
                         mainAxisSpacing: 12,
@@ -817,7 +1015,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   else if (querying && !failed)
                     const SliverToBoxAdapter(
                       child: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        padding: EdgeInsets.symmetric(horizontal: gutter),
                         child: LinearProgressIndicator(
                           semanticsLabel: 'Searching screenshots',
                         ),
@@ -826,12 +1024,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   else if (failed || visible.isEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(gutter),
                         child: Container(
                           padding: const EdgeInsets.all(24),
                           decoration: BoxDecoration(
                             color: colors.surfaceContainer,
-                            borderRadius: BorderRadius.circular(20),
+                            borderRadius: BorderRadius.circular(controlRadius),
                             border: Border.all(color: colors.outlineVariant),
                           ),
                           child: Column(
@@ -848,11 +1046,21 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                                 failed
                                     ? 'Could not open your library.'
                                     : historyMode
-                                    ? 'Search for text, then open a result to find it here later.'
+                                    ? (filter != 0 || dates != null
+                                          ? 'No matching screenshots in your search history.'
+                                          : 'Search for text, then open a result to find it here later.')
                                     : displayedQuery.isNotEmpty ||
                                           filter != 0 ||
                                           dates != null
-                                    ? 'No matching screenshots'
+                                    ? indexing
+                                          ? 'No matches yet. Some screenshots are still being read.'
+                                          : unreadable > 0
+                                          ? 'No matches. Some screenshots have no searchable text.'
+                                          : 'No matching screenshots'
+                                    : Platform.isAndroid
+                                    ? (folder['connected'] == true
+                                          ? 'No screenshots imported yet.'
+                                          : 'No screenshots saved yet.')
                                     : 'To save a screenshot, tap Share on the image and choose View Q.',
                                 textAlign: TextAlign.center,
                                 style: theme.textTheme.bodyLarge,
@@ -862,26 +1070,22 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                                   onPressed: refresh,
                                   child: const Text('Try again'),
                                 ),
-                              if (!failed && total == 0 && !historyMode) ...[
-                                const SizedBox(height: 20),
-                                FilledButton.icon(
-                                  onPressed: saving || backingUp ? null : save,
-                                  icon: const Icon(
-                                    Icons.add_photo_alternate_outlined,
-                                  ),
-                                  label: const Text('Save screenshot'),
-                                ),
-                              ],
+
                               if (!failed &&
                                   total > 0 &&
                                   (filter != 0 || dates != null)) ...[
                                 const SizedBox(height: 12),
                                 TextButton(
-                                  onPressed: () => setState(() {
-                                    filter = 0;
-                                    dates = null;
+                                  onPressed: () {
+                                    request++;
+                                    setState(() {
+                                      filter = 0;
+                                      dates = null;
+                                      loading = true;
+                                    });
+                                    if (scroll.hasClients) scroll.jumpTo(0);
                                     unawaited(refresh());
-                                  }),
+                                  },
                                   child: const Text('Clear filters'),
                                 ),
                               ],
@@ -892,7 +1096,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                     )
                   else
                     SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: gutter),
                       sliver: SliverMasonryGrid.count(
                         crossAxisCount: columns,
                         mainAxisSpacing: 12,
@@ -910,7 +1114,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                               kind: category(item),
                               query: displayedQuery,
                               favorite: favorites.contains(item.id),
-                              listLayout: listLayout,
+                              listLayout:
+                                  listLayout || displayedQuery.isNotEmpty,
                               opening: openingId == item.id,
                               onFavorite: () => loadFavorites(item.id),
                               onOpen: () async {
@@ -924,7 +1129,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                   if (hasMore)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(gutter),
                         child: TextButton(
                           onPressed: loadingMore ? null : loadMore,
                           child: Text(
@@ -982,84 +1187,52 @@ class _GalleryCard extends StatelessWidget {
       onPressed: onFavorite,
       icon: Icon(favorite ? Icons.star_rounded : Icons.star_border_rounded),
     );
+    final format = MaterialLocalizations.of(context);
+    final metadata = [
+      item.created.year == DateTime.now().year
+          ? format.formatShortMonthDay(item.created)
+          : format.formatCompactDate(item.created),
+      if (category.isNotEmpty) category,
+    ].join(' · ');
     final details = Padding(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (category.isNotEmpty)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      category,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ),
-              Text(
-                MaterialLocalizations.of(context)
-                    .formatMediumDate(item.created),
-                style: theme.textTheme.labelMedium,
-              ),
-            ],
-          ),
           if (query.isNotEmpty && item.snippet.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            _Snippet(item: item, query: query),
             if (item.approximate.isNotEmpty)
               Text(
                 'Approximate match',
-                style: theme.textTheme.labelSmall?.copyWith(
+                style: theme.textTheme.labelMedium?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
               ),
-            _Snippet(item: item, query: query),
+            const SizedBox(height: 4),
           ] else if (listLayout && item.summary.isNotEmpty) ...[
-            const SizedBox(height: 6),
             Text(
               item.summary.replaceAll('\n', ' '),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
+              style: theme.textTheme.bodyMedium,
             ),
+            const SizedBox(height: 4),
           ],
+          Text(
+            metadata,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
         ],
       ),
-    );
-    final film = ColoredBox(
-      color: colors.surfaceContainer,
-      child: listLayout
-          ? SizedBox(width: 80, height: 96, child: image)
-          : ConstrainedBox(
-              constraints: const BoxConstraints(
-                minHeight: 88,
-                maxHeight: 172,
-                minWidth: double.infinity,
-              ),
-              child: image,
-            ),
     );
     return Material(
       color: colors.surfaceContainer,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(controlRadius),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1068,13 +1241,10 @@ class _GalleryCard extends StatelessWidget {
           children: [
             if (listLayout)
               Padding(
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.only(left: 8),
                 child: Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: film,
-                    ),
+                    SizedBox(width: 58, height: 72, child: image),
                     Expanded(child: details),
                     star,
                   ],
@@ -1084,33 +1254,19 @@ class _GalleryCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Stack(
-                    alignment: Alignment.topRight,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: 88,
+                      maxHeight: 236,
+                    ),
+                    child: image,
+                  ),
+                  Row(
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: film,
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: IconButton.filledTonal(
-                          tooltip: favorite
-                              ? 'Remove from Favorites'
-                              : 'Add to Favorites',
-                          onPressed: onFavorite,
-                          icon: Icon(
-                            favorite
-                                ? Icons.star_rounded
-                                : Icons.star_border_rounded,
-                          ),
-                        ),
-                      ),
+                      Expanded(child: details),
+                      star,
                     ],
                   ),
-                  details,
                 ],
               ),
             if (opening)
@@ -1170,7 +1326,7 @@ class _Snippet extends StatelessWidget {
           text: match.group(0),
           style: TextStyle(
             color: Theme.of(context).colorScheme.primary,
-            fontWeight: FontWeight.w800,
+            fontWeight: FontWeight.w600,
           ),
         ),
       );
@@ -1179,7 +1335,7 @@ class _Snippet extends StatelessWidget {
     spans.add(TextSpan(text: snippet.substring(end)));
     return Text.rich(
       TextSpan(children: spans),
-      maxLines: 2,
+      maxLines: 3,
       overflow: TextOverflow.ellipsis,
     );
   }
@@ -1224,7 +1380,7 @@ class _SkeletonState extends State<_Skeleton>
           final position = animation.value * 3 - 1.5;
           return DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(controlRadius),
               border: Border.all(color: colors.outlineVariant),
               gradient: LinearGradient(
                 colors: [

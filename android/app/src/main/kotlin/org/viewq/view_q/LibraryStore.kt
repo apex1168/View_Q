@@ -8,13 +8,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.os.Build
 import android.net.Uri
+import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.text.Normalizer
 import java.util.UUID
 
 /** The only durable state. Pending rows are also the crash-recovery OCR queue. */
 class LibraryStore(private val context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "library.sqlite").absolutePath, null, 9
+    context, File(context.noBackupFilesDir, "library.sqlite").absolutePath, null, 11
 ), java.io.Closeable {
     // SQLiteOpenHelper itself became AutoCloseable only on newer Android releases.
     // Declare our own Closeable contract so Kotlin use{} is safe on API 24–28 too.
@@ -46,14 +49,17 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE shots(id TEXT PRIMARY KEY, path TEXT NOT NULL, created INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', text TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0, category_override TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE VIRTUAL TABLE search USING fts4(id, text, tokenize=unicode61)")
+        db.execSQL("CREATE TABLE imported_documents(uri TEXT PRIMARY KEY)")
         installTrigramIndex(db)
         installSummaries(db)
         installReadIndexes(db)
+        installImageMetadata(db)
     }
     override fun onConfigure(db: SQLiteDatabase) {
         db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 10) db.execSQL("CREATE TABLE imported_documents(uri TEXT PRIMARY KEY)")
         if (oldVersion < 2) installTrigramIndex(db)
         if (oldVersion in 3 until 5) db.execSQL("DROP TABLE IF EXISTS summaries")
         if (oldVersion < 5) installSummaries(db)
@@ -70,6 +76,13 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             }
         }
         if (oldVersion < 9) db.execSQL("ALTER TABLE shots ADD COLUMN category_override TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 11) installImageMetadata(db)
+    }
+
+    private fun installImageMetadata(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE shots ADD COLUMN imported_at INTEGER")
+        db.execSQL("ALTER TABLE shots ADD COLUMN content_hash TEXT")
+        db.execSQL("CREATE INDEX shots_content_hash ON shots(content_hash) WHERE status!='deleted'")
     }
 
     private fun installReadIndexes(db: SQLiteDatabase) {
@@ -122,10 +135,18 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             END""")
     }
 
-    fun save(uri: Uri): String {
+    fun importDocument(uri: Uri, modified: Long?) {
+        val key = uri.toString()
+        val db = writableDatabase
+        if (db.rawQuery("SELECT 1 FROM imported_documents WHERE uri=?", arrayOf(key)).use { it.moveToFirst() }) return
+        save(uri, key, modified)
+    }
+
+    fun save(uri: Uri, source: String? = null, modified: Long? = null): String {
         val id = UUID.randomUUID().toString()
         val part = File(images, "$id.part")
         val image = File(images, "$id.img")
+        val digest = MessageDigest.getInstance("SHA-256")
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(part).use { output ->
@@ -137,6 +158,7 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
                         total += count
                         require(total <= 100L * 1024 * 1024) { "This image is too large (maximum 100 MB)." }
                         output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
                     }
                     output.fd.sync()
                 }
@@ -147,18 +169,43 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             check(part.renameTo(image)) { "Could not store the image." }
             try { makeThumbnail(image, info.outWidth, info.outHeight) }
             catch (_: java.io.IOException) { /* Original remains available. */ }
-            writableDatabase.insertOrThrow("shots", null, ContentValues().apply {
-                put("id", id); put("path", image.name); put("created", System.currentTimeMillis())
+            val db = writableDatabase
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            val now = System.currentTimeMillis()
+            val created = originalDate(uri, now) ?: modified?.takeIf { it in 1..now } ?: now
+            db.beginTransaction()
+            try {
+                if (source != null) db.insertWithOnConflict("imported_documents", null, ContentValues().apply { put("uri", source) }, SQLiteDatabase.CONFLICT_IGNORE)
+                val existing = db.rawQuery("SELECT id FROM shots WHERE content_hash=? AND status!='deleted' LIMIT 1", arrayOf(hash)).use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                if (existing != null) {
+                    thumbnail(image.name).delete()
+                    image.delete()
+                    db.setTransactionSuccessful()
+                    return existing
+                }
+                db.insertOrThrow("shots", null, ContentValues().apply {
+                    put("id", id); put("path", image.name); put("created", created)
+                    put("imported_at", now); put("content_hash", hash)
             })
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
             return id
         } catch (error: Exception) { part.delete(); thumbnail(image.name).delete(); image.delete(); throw error }
     }
 
+    private fun originalDate(uri: Uri, now: Long): Long? = try {
+        context.contentResolver.query(uri, arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0).takeIf { value -> value in 1..now } else null
+        }
+    } catch (_: RuntimeException) { null }
+
     fun indexStatus(): Map<String, Int> = readableDatabase.rawQuery(
-        "SELECT COUNT(*), COUNT(CASE WHEN status='done' THEN 1 END), COUNT(CASE WHEN status='pending' THEN 1 END) FROM shots WHERE status!='deleted'", null
+        "SELECT COUNT(*), COUNT(CASE WHEN text!='' THEN 1 END), COUNT(CASE WHEN status='pending' THEN 1 END), COUNT(CASE WHEN status!='pending' AND text='' THEN 1 END) FROM shots WHERE status!='deleted'", null
     ).use {
         it.moveToFirst()
-        mapOf("total" to it.getInt(0), "indexed" to it.getInt(1), "pending" to it.getInt(2))
+        mapOf("total" to it.getInt(0), "indexed" to it.getInt(1), "pending" to it.getInt(2), "unreadable" to it.getInt(3))
     }
 
     data class BrowseOptions(
@@ -167,7 +214,8 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
     )
 
     fun list(query: String, screenshotId: String? = null, previews: Boolean = false, browse: BrowseOptions? = null): List<Map<String, Any>> {
-        val words = SEARCH_WORD.findAll(query).take(16).map { it.value.lowercase(java.util.Locale.ROOT) }.distinct().toList()
+        val words = SEARCH_WORD.findAll(Normalizer.normalize(query, Normalizer.Form.NFC)).take(16)
+            .map { it.value.lowercase(java.util.Locale.ROOT) }.distinct().toList()
         if (query.isNotBlank() && words.isEmpty()) return emptyList()
         val db = readableDatabase
         val useTrigram = words.isNotEmpty() && words.all { it.codePointCount(0, it.length) >= 3 } &&
@@ -219,20 +267,34 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
                 }
             }
         }
-        if (exact.isNotEmpty() || words.isEmpty() || words.none(::canApproximate) || (browse?.offset ?: 0) > 0) return exact
-        // Do bounded fuzzy matching only after indexed/literal search finds nothing.
-        val fallback = "SELECT $fields,'',$summaryFields,$flags FROM shots s $summaries WHERE s.status!='deleted' AND s.text!='' ORDER BY s.created DESC,s.id LIMIT 400"
+        val limit = browse?.let { it.limit.coerceIn(1, 100) + 1 } ?: (exact.size + 40)
+        if (exact.size >= limit || words.none(::canApproximate)) return exact
+        val offset = browse?.offset?.coerceAtLeast(0) ?: 0
+        val exactCount = if (offset > 0 && exact.isEmpty()) {
+            val (countSql, countArgs) = scoped(sql, args, false)
+            db.rawQuery("SELECT count(*) FROM ($countSql)", countArgs).use {
+                it.moveToFirst()
+                it.getInt(0)
+            }
+        } else offset + exact.size
+        var approximateToSkip = (offset - exactCount).coerceAtLeast(0)
+        val fallback = "SELECT $fields,'',$summaryFields,$flags FROM shots s $summaries WHERE s.status!='deleted' AND s.text!='' ORDER BY s.created DESC,s.id"
         val (fuzzySql, fuzzyArgs) = scoped(fallback, emptyArray(), false)
         return db.rawQuery(fuzzySql, fuzzyArgs).use { cursor ->
             buildList {
-                while (size < 40 && cursor.moveToNext()) {
+                addAll(exact)
+                while (size < limit && cursor.moveToNext()) {
                     val transcript = cursor.getString(4)
                     val lower = transcript.lowercase(java.util.Locale.ROOT)
                     val missing = words.filterNot(lower::contains)
-                    if (missing.any { !canApproximate(it) }) continue
-                    val tokens = SEARCH_WORD.findAll(lower).take(3500).map { it.value }.toSet()
+                    if (missing.isEmpty() || missing.any { !canApproximate(it) }) continue
+                    val parts = SEARCH_WORD.findAll(lower).take(3500).map { it.value }.toList()
+                    val tokens = parts.toMutableSet()
+                    // OCR can split a single word into two adjacent tokens.
+                    parts.zipWithNext { left, right -> if (left.length + right.length <= 32) tokens.add(left + right) }
                     val corrections = missing.map { term -> tokens.firstOrNull { closeWord(term, it) } }
                     if (corrections.any { it == null }) continue
+                    if (approximateToSkip > 0) { approximateToSkip--; continue }
                     val matched = corrections.filterNotNull() + words.filter(lower::contains)
                     add(searchRow(cursor, searchSnippet(transcript, matched), corrections.filterNotNull(), previews))
                 }
@@ -257,7 +319,7 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
     }
 
     private companion object {
-        val SEARCH_WORD = Regex("[\\p{L}\\p{N}]+")
+        val SEARCH_WORD = Regex("[\\p{L}\\p{M}\\p{N}]+")
         val SPACE = Regex("\\s+")
         fun canApproximate(term: String) = term.length in 5..32 && term.all(Char::isLetter)
         fun closeWord(term: String, token: String): Boolean {
@@ -294,7 +356,7 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             val previous = db.rawQuery("SELECT text FROM shots WHERE id=? AND status='pending' AND generation=?", arrayOf(id, generation.toString())).use {
                 if (it.moveToFirst()) it.getString(0) else return
             }
-            val transcript = if (failed || text.isNullOrBlank()) previous else text
+            val transcript = if (failed || text.isNullOrBlank()) previous else Normalizer.normalize(text, Normalizer.Form.NFC)
             val done = !failed || transcript.isNotBlank()
             val summary = transcript.takeIf { it.isNotBlank() }?.let { ScreenshotSummary.from(it) }
             val count = db.update("shots", ContentValues().apply {
@@ -338,11 +400,12 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
         if (summary != null) saveSummary(db, id, summary)
     }
     internal fun forBackup(favorites: Set<String>, consume: (LibraryBackup.Record) -> Unit) {
-        readableDatabase.rawQuery("SELECT id,path,created,status,text,category_override FROM shots WHERE status!='deleted' ORDER BY created", null).use { rows ->
+        readableDatabase.rawQuery("SELECT id,path,created,status,text,category_override,imported_at FROM shots WHERE status!='deleted' ORDER BY created", null).use { rows ->
             while (rows.moveToNext()) {
                 val id = rows.getString(0)
                 consume(LibraryBackup.Record(id, rows.getLong(2), rows.getString(3), rows.getString(4),
-                    id in favorites, File(images, rows.getString(1)), rows.getString(5)))
+                    id in favorites, File(images, rows.getString(1)), rows.getString(5),
+                    if (rows.isNull(6)) null else rows.getLong(6)))
             }
         }
     }
@@ -369,6 +432,8 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
                         put("id", record.id)
                         put("path", image.name)
                         put("created", record.created)
+                        put("imported_at", record.importedAt)
+                        put("content_hash", record.contentHash)
                         put("status", record.status)
                         put("text", record.text)
                         put("category_override", record.categoryOverride)
@@ -386,6 +451,19 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             if (!committed) moved.forEach { it.delete() }
         }
     }
+    fun storageBytes(): Long = images.listFiles().orEmpty().filter(File::isFile).sumOf(File::length)
+
+    fun backfillContentHashes(limit: Int) {
+        val db = writableDatabase
+        val missing = db.rawQuery("SELECT id,path FROM shots WHERE content_hash IS NULL AND status!='deleted' ORDER BY id LIMIT ?", arrayOf(limit.toString())).use {
+            buildList { while (it.moveToNext()) add(it.getString(0) to it.getString(1)) }
+        }
+        for ((id, path) in missing) {
+            val value = try { hashImage(File(images, path)) } catch (_: java.io.IOException) { "" }
+            db.update("shots", ContentValues().apply { put("content_hash", value) }, "id=? AND content_hash IS NULL AND status!='deleted'", arrayOf(id))
+        }
+    }
+
     fun retry(id: String) { writableDatabase.execSQL("UPDATE shots SET status='pending',generation=generation+1 WHERE id=? AND status IN ('failed','done')", arrayOf(id)) }
     fun delete(id: String) {
         val db = writableDatabase
@@ -427,4 +505,17 @@ class LibraryStore(private val context: Context) : SQLiteOpenHelper(
             it.name.removeSuffix(".webp") !in referenced && System.currentTimeMillis()-it.lastModified()>86_400_000
         }?.forEach { it.delete() }
     }
+}
+
+internal fun hashImage(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val bytes = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(bytes)
+            if (count < 0) break
+            digest.update(bytes, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

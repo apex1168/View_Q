@@ -31,12 +31,20 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseKeystore = providers.environmentVariable("VIEWQ_RELEASE_KEYSTORE").orNull
+    val distributionSigning = releaseKeystore?.let { keystore ->
+        signingConfigs.create("distribution") {
+            storeFile = file(keystore)
+            storePassword = providers.environmentVariable("VIEWQ_RELEASE_STORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("VIEWQ_RELEASE_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("VIEWQ_RELEASE_KEY_PASSWORD").get()
+        }
+    }
     buildTypes {
         release {
             proguardFiles("proguard-rules.pro")
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // The existing public test channel uses its previous certificate.
+            signingConfig = distributionSigning ?: signingConfigs.getByName("debug")
         }
     }
 

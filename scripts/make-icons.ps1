@@ -1,13 +1,13 @@
 # Render the user-supplied logo into the platform icon sizes.
-# The square crop removes excess black padding while preserving the complete mark.
+# Crop the padded monogram for launcher icons while keeping the full in-app mark.
 Add-Type -AssemblyName System.Drawing
 $ViewQRoot = Split-Path $PSScriptRoot -Parent
 $ViewQSourcePath = Join-Path $ViewQRoot 'assets\branding\logo-source.png'
 $ViewQSource = [System.Drawing.Image]::FromFile($ViewQSourcePath)
 try {
     $ViewQCrop = [System.Drawing.Rectangle]::new(
-        [int]($ViewQSource.Width * 0.21), [int]($ViewQSource.Height * 0.21),
-        [int]($ViewQSource.Width * 0.58), [int]($ViewQSource.Height * 0.58))
+        [int]($ViewQSource.Width * 0.09), [int]($ViewQSource.Height * 0.09),
+        [int]($ViewQSource.Width * 0.82), [int]($ViewQSource.Height * 0.82))
     function Write-ViewQIcon([string]$Destination, [int]$Size, [bool]$Adaptive = $false) {
         $ViewQBitmap = [System.Drawing.Bitmap]::new($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
         $ViewQGraphics = [System.Drawing.Graphics]::FromImage($ViewQBitmap)
@@ -32,7 +32,7 @@ try {
         $ViewQExisting.Dispose()
         Write-ViewQIcon $ViewQIcon.FullName $ViewQSize
     }
-    Write-ViewQIcon (Join-Path $ViewQRoot 'assets\branding\logo.png') 256
+    Copy-Item -LiteralPath $ViewQSourcePath -Destination (Join-Path $ViewQRoot 'assets\branding\logo.png')
     $ViewQDrawable = Join-Path $ViewQRoot 'android\app\src\main\res\drawable-nodpi'
     New-Item -ItemType Directory -Force $ViewQDrawable | Out-Null
     Write-ViewQIcon (Join-Path $ViewQDrawable 'ic_launcher_foreground.png') 432 $true

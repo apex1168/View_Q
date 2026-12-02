@@ -9,3 +9,7 @@
 # Tesseract JNI looks up its Java bindings by name.
 -keep class com.googlecode.tesseract.android.** { *; }
 -keep class com.googlecode.leptonica.android.** { *; }
+
+-keep class org.viewq.view_q.FolderImport {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}

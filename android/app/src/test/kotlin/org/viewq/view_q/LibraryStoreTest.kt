@@ -22,12 +22,44 @@ class LibraryStoreTest {
         finish(id, text, failed, generation)
     }
     private val context = ApplicationProvider.getApplicationContext<Context>()
+    private var imageWidth = 40
     private fun source(): File {
         val file = File.createTempFile("source", ".png",context.cacheDir)
-        val bitmap = Bitmap.createBitmap(40,40,Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(imageWidth++,40,Bitmap.Config.ARGB_8888)
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         bitmap.recycle()
         return file
+    }
+    @Test fun matchingImageBytesAreSavedOnceAcrossImportPaths() {
+        LibraryStore(context).use { store ->
+            val original = source()
+            val duplicate = File(context.cacheDir, "duplicate.png").also { original.copyTo(it, overwrite = true) }
+            val id = store.save(Uri.fromFile(original))
+            store.importDocument(Uri.fromFile(duplicate), null)
+            assertEquals(id, store.list("").single()["id"])
+        }
+    }
+
+    @Test fun searchFindsAnOlderApproximateResultAfterAnExactResult() {
+        LibraryStore(context).use { store ->
+            val older = store.save(Uri.fromFile(source()))
+            store.finish(older, "Bank reccipt", false)
+            val exact = store.save(Uri.fromFile(source()))
+            store.finish(exact, "Receipt policy", false)
+            val db = store.writableDatabase
+            db.beginTransaction()
+            try {
+                db.execSQL("UPDATE shots SET created=1 WHERE id=?", arrayOf(older))
+                for (i in 1..420) {
+                    db.execSQL("INSERT INTO shots(id,path,created,status,text) VALUES(?, ?, 2, 'done', 'ordinary screenshot')",
+                        arrayOf("fixture-$i", "fixture-$i.img"))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            assertEquals(listOf(exact, older), store.list("receipt").map { it["id"] })
+            val nextPage = store.list("receipt", browse = LibraryStore.BrowseOptions(offset = 1, limit = 1))
+            assertEquals(older, nextPage.single()["id"])
+        }
     }
     @Test fun copySurvivesOriginalDeletionAndReopen() {
         val original = source()

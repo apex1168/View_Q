@@ -69,6 +69,10 @@ class Library {
           .toSet();
   Future<Map<String, int>> indexStatus() async =>
       await channel.invokeMapMethod<String, int>('indexStatus') ?? {};
+  Future<Map<String, Object?>> folderStatus() async =>
+      await channel.invokeMapMethod<String, Object?>('folderStatus') ?? {};
+  Future<void> folderAction(String action) =>
+      channel.invokeMethod<void>(action);
   Future<List<Screenshot>> list(String query) async {
     final rows = await channel.invokeListMethod<Object?>('list', {
       'query': query,

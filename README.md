@@ -4,7 +4,7 @@
 
 ## [Download for Android](https://view-q-android-download.vercel.app/View-Q.apk)
 
-**Android 7.0 or newer · No sign-in · No ZIP**
+**Android 7.0 or newer · ARM32 and ARM64 · No sign-in**
 
 1. Tap **Download for Android** on your phone.
 2. Open **View-Q.apk** from **Downloads** and tap **Install**. If prompted, allow **Install unknown apps** for the app opening the file.
@@ -14,12 +14,13 @@ uninstalling. Uninstalling deletes saved data. See [build and signing details](d
 
 ## Save and find screenshots
 
-1. Open a screenshot in your gallery, tap **Share**, and choose **View Q**. You can also tap **Save screenshot** inside View Q.
+1. Open View Q and tap **Connect screenshots folder**. Select your phone’s screenshots folder, or use **Save screenshot** for a single image.
 2. Once View Q reads the image, search for a word from the screenshot.
 3. Tap a result to see the screenshot and its extracted text.
 
 View Q keeps its own copy, so you can still find a saved screenshot after deleting
-the gallery original. Search works offline.
+the gallery original. English and Hindi text recognition and search work offline.
+Use **Scan now** to check your selected folder immediately. Android can delay background scans.
 
 ## Back up your library
 

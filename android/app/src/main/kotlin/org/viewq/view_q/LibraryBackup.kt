@@ -26,6 +26,8 @@ internal object LibraryBackup {
         val favorite: Boolean,
         val image: File,
         val categoryOverride: String = "",
+        val importedAt: Long? = null,
+        val contentHash: String? = null,
     )
 
     data class Restored(val added: Int, val favorites: Set<String>)
@@ -46,7 +48,8 @@ internal object LibraryBackup {
                 val metadata = JSONObject()
                     .put("id", record.id).put("created", record.created)
                     .put("status", record.status).put("text", record.text)
-                    .put("favorite", record.favorite).put("categoryOverride", record.categoryOverride).toString().toByteArray()
+                    .put("favorite", record.favorite).put("categoryOverride", record.categoryOverride)
+                    .put("importedAt", record.importedAt).toString().toByteArray()
                 metadataBytes += metadata.size
                 require(metadata.size.toLong() <= maxMetadata && metadataBytes <= maxTotalMetadata) { "Backup text exceeds the supported size." }
                 require(count < maxScreenshots) { "This library exceeds the backup limit." }
@@ -99,7 +102,8 @@ internal object LibraryBackup {
                     require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Backup contains an unreadable image." }
                     val category = json.optString("categoryOverride")
                     require(category in setOf("", "Receipt", "Link", "OTP", "Note", "Travel", "Deliveries", "Payments", "Events", "Conversations", "Documents"))
-                    records += Record(id, json.getLong("created"), status, text, json.optBoolean("favorite"), image, category)
+                    records += Record(id, json.getLong("created"), status, text, json.optBoolean("favorite"), image, category,
+                        json.optLong("importedAt").takeIf { it > 0 }, hashImage(image))
                 }
             }
             return library.restoreBackup(records)

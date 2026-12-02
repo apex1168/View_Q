@@ -1,5 +1,11 @@
 # Universal Android APK — 19 November 2026
 
+[Public APK downloads](https://github.com/apex1168/View_Q/releases/tag/v1.1.4)
+are hosted as GitHub release assets. Use these direct downloads instead of
+Actions artifacts when installing or sharing the app; no GitHub sign-in is
+required. These are the locally verified APKs signed with this PC's existing
+development key.
+
 Built View Q 1.1.4, base version code 4006, in release mode on GitHub's Linux runner.
 
 | Local download | Size (bytes) | Approximate size |
@@ -71,3 +77,16 @@ Send the APK to the other phone. Open it, allow **Install unknown apps** for
 the app opening the file if prompted, and tap **Install**. USB debugging is
 not needed. Updating an existing installation preserves the library when its
 signature matches. Do not uninstall first: uninstalling removes saved data.
+# Production signing
+
+The existing public test channel uses its original signing certificate so
+current users can update in place. For a production-signed build, configure
+`VIEWQ_RELEASE_KEYSTORE`, `VIEWQ_RELEASE_STORE_PASSWORD`,
+`VIEWQ_RELEASE_KEY_ALIAS`, and `VIEWQ_RELEASE_KEY_PASSWORD` in the build
+environment. Store the keystore and passwords outside the checkout and in CI
+secrets for automated builds.
+
+Before replacing a public APK, compare its certificate with the previous
+version and test an in-place upgrade with a populated library. If the
+production key differs, validate an Android signing or data migration plan
+before switching the test channel to that key.

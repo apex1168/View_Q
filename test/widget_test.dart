@@ -14,18 +14,25 @@ class FakeLibrary extends Library {
     DateTime? from,
     DateTime? until,
     List<String>? ids,
-  }) async => LibraryPageResult(await list(value), false, items.length);
+  }) async {
+    lastBrowseIds = ids;
+    return LibraryPageResult(await list(value), false, items.length);
+  }
+
   @override
   Future<Map<String, int>> indexStatus() async => {};
   @override
-  Future<Set<String>> favorites([String? toggleId]) async => {};
+  Future<Set<String>> favorites([String? toggleId]) async => favoriteIds;
   @override
-  Future<List<String>> searchHistory([String? openedId]) async => [];
+  Future<List<String>> searchHistory([String? openedId]) async => historyIds;
   @override
   Future<bool> themeMode([bool? dark]) async => dark ?? true;
   @override
   Future<List<Screenshot>> previews(String value) => list(value);
   List<Screenshot> items = [];
+  List<String>? lastBrowseIds;
+  List<String> historyIds = [];
+  Set<String> favoriteIds = {};
   String query = '';
   Completer<bool>? pendingPick;
   bool fail = false;
@@ -49,6 +56,22 @@ class FakeLibrary extends Library {
 }
 
 void main() {
+  testWidgets('Favorites in Search only includes favorited history', (
+    tester,
+  ) async {
+    final library = FakeLibrary()
+      ..historyIds = ['ordinary', 'saved-favorite']
+      ..favoriteIds = {'saved-favorite', 'outside-history'};
+    await tester.pumpWidget(ViewQApp(library: library));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Favorites'));
+    await tester.pumpAndSettle();
+    expect(library.lastBrowseIds, ['saved-favorite']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('leaving an edited transcript asks before discarding it', (
     tester,
   ) async {

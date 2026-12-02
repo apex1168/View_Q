@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
-const ink = Color(0xFF20252B);
-const accent = Color(0xFF7C3AED);
+const gutter = 16.0;
+const controlRadius = 12.0;
+const sheetRadius = 24.0;
+
+const ink = Color(0xFF000000);
 const paper = Color(0xFFF7F7F7);
 const card = Color(0xFFFFFFFF);
-const line = Color(0xFFE1E4E8);
+const line = Color(0xFFE2E2E2);
 const darkPaper = Color(0xFF000000);
 const darkCard = Color(0xFF141414);
 const darkLine = Color(0xFF2B2B2B);
@@ -13,16 +16,12 @@ ThemeData appTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final background = dark ? darkPaper : paper;
   final container = dark ? darkCard : card;
-  final foreground = dark ? const Color(0xFFF3F4F7) : ink;
-  final readableAccent = dark
-      ? const Color(0xFFC4A3FF)
-      : const Color(0xFF6D28D9);
+  final foreground = dark ? Colors.white : ink;
+  final readableAccent = foreground;
   final accentContainer = dark
-      ? const Color(0xFF302044)
-      : const Color(0xFFEDE3FF);
-  final onAccentContainer = dark
-      ? const Color(0xFFE9DAFF)
-      : const Color(0xFF431582);
+      ? const Color(0xFF303030)
+      : const Color(0xFFE8E8E8);
+  final onAccentContainer = foreground;
   return ThemeData(
     brightness: brightness,
     useMaterial3: true,
@@ -30,7 +29,8 @@ ThemeData appTheme(Brightness brightness) {
     splashFactory: InkRipple.splashFactory,
     colorScheme:
         ColorScheme.fromSeed(
-          seedColor: accent,
+          seedColor: ink,
+          dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
           brightness: brightness,
           surface: background,
           surfaceContainer: container,
@@ -73,9 +73,11 @@ ThemeData appTheme(Brightness brightness) {
           onInverseSurface: dark
               ? const Color(0xFF202020)
               : const Color(0xFFF3F3F3),
-          inversePrimary: dark
-              ? const Color(0xFF6D28D9)
-              : const Color(0xFFC4A3FF),
+          inversePrimary: dark ? ink : Colors.white,
+          error: foreground,
+          onError: dark ? ink : Colors.white,
+          errorContainer: accentContainer,
+          onErrorContainer: foreground,
         ),
     appBarTheme: AppBarTheme(
       backgroundColor: background,
@@ -85,24 +87,18 @@ ThemeData appTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
     ),
     textTheme: const TextTheme(
-      headlineLarge: TextStyle(
-        fontSize: 32,
-        height: 1.12,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -1.1,
-      ),
       titleLarge: TextStyle(
-        fontSize: 21,
+        fontSize: 20,
         height: 1.2,
         fontWeight: FontWeight.w600,
         letterSpacing: -.4,
       ),
       titleMedium: TextStyle(
-        fontSize: 17,
+        fontSize: 16,
         height: 1.3,
         fontWeight: FontWeight.w600,
       ),
-      bodyLarge: TextStyle(fontSize: 17, height: 1.5),
+      bodyLarge: TextStyle(fontSize: 16, height: 1.5),
       bodyMedium: TextStyle(fontSize: 15, height: 1.45),
       labelMedium: TextStyle(
         fontSize: 12,
@@ -114,21 +110,23 @@ ThemeData appTheme(Brightness brightness) {
       backgroundColor: background,
       elevation: 0,
       indicatorColor: accentContainer,
-      height: 76,
+      height: 64,
       surfaceTintColor: Colors.transparent,
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: dark ? const Color(0xFF242424) : const Color(0xFF202020),
       contentTextStyle: TextStyle(color: Colors.white, fontSize: 15),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(controlRadius),
+      ),
       elevation: 0,
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: container,
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(sheetRadius)),
       ),
       dragHandleColor: dark ? const Color(0xFF777777) : const Color(0xFF808080),
     ),
@@ -140,12 +138,16 @@ ThemeData appTheme(Brightness brightness) {
     floatingActionButtonTheme: FloatingActionButtonThemeData(
       backgroundColor: readableAccent,
       foregroundColor: dark ? darkPaper : Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(controlRadius),
+      ),
     ),
     chipTheme: ChipThemeData(
       side: BorderSide.none,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(controlRadius),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       backgroundColor: container,
       labelStyle: TextStyle(
         fontSize: 14,
@@ -155,30 +157,35 @@ ThemeData appTheme(Brightness brightness) {
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 56),
+        minimumSize: const Size(48, 48),
         padding: const EdgeInsets.all(16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(controlRadius),
+        ),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        minimumSize: const Size(48, 52),
-        textStyle: const TextStyle(fontSize: 18),
+        minimumSize: const Size(48, 48),
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: container,
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(controlRadius),
         borderSide: BorderSide(color: dark ? darkLine : line),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(controlRadius),
         borderSide: BorderSide(color: readableAccent, width: 2),
       ),
-      contentPadding: const EdgeInsets.all(18),
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: gutter,
+        vertical: 12,
+      ),
     ),
   );
 }
